@@ -3,8 +3,9 @@
 //   SurfFirstAve  "Skyline"     over First Ave (RescueKilo)   Tier 1, 5 stages, ramps 18 m wide
 //   SurfCanyon    "Canyon Run"  over RescueOscar              Tier 2, 6 stages, ramps 14 m wide
 //   SurfSummit    "Summit"      over RescueUniform            Tier 3, 6 stages, ramps 11 m wide
-// The stock level stays below as scenery; its fire starters and precalculated fire start are removed
-// (the plugin also keeps fire out of surf maps), and the job is won by finishing the course. The maps
+// Everything of the stock level that you can see or touch is removed (SurfSky.cs: SurfStrip), each map
+// gets its own seamless abstract sky (SurfSky), fire starters are removed (the plugin also keeps fire
+// out of surf maps), and the job is won by finishing the course. The maps
 // sit in their own districts behind the L2EmbrSurf button on the tablet (L2EmbrSurf mod; the bundles go
 // to BepInEx/plugins/L2EmbrSurf/maps).
 //
@@ -142,8 +143,9 @@ public static partial class HolidayMapTools
             Log(toonTemplate != null ? "Toon material template: " + toonTemplate.name : "No toon template; the course uses Standard.");
 
             Step("No fire", () => SurfNoFire(scene));
-            Step("Clear sky", ClearSky);
             Step("Surf course", () => BuildSurfCourse(spec));
+            Step("Strip the stock level", () => SurfStrip(scene));
+            Step("Sky", () => SurfSky(spec));
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene)) { Warn("Saving the scene failed."); return; }
