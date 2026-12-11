@@ -1,0 +1,22 @@
+# One release page per mod. Push a tag named <Mod>-v<version> (EmbrModMenu-v1.0.0,
+# EmbrCustomMaps-v1.0.0, L2EmbrSurf-v1.0.0) and this publishes dist/<Mod>-<version>.zip with the
+# notes in dist/<Mod>.md. The DLLs are built locally (they need the game's DLLs), zipped into dist/.
+name: Release
+on:
+  push:
+    tags: ['EmbrModMenu-v*', 'EmbrCustomMaps-v*', 'L2EmbrSurf-v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"; mod="${tag%-v*}"; ver="${tag##*-v}"
+          title="$(head -1 "dist/$mod.md" | sed 's/^# //') $ver"
+          tail -n +2 "dist/$mod.md" > notes.md
+          gh release create "$tag" "dist/$mod-$ver.zip" --title "$title" --notes-file notes.md

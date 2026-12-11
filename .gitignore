@@ -5,6 +5,7 @@ obj/
 *.user
 *.suo
 *.pdb
+!dist/*.zip
 
 # Built map bundles and anything exported from the game (never commit these: they contain
 # Embr's own assets, which belong to its developers)
