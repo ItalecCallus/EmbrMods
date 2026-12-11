@@ -19,8 +19,8 @@ problems hit, and what's next. Read it before changing anything big.
 
 | Path | What it is |
 |---|---|
-| `Plugin.cs`, `District.cs`, `Holiday.cs`, `MeshKit.cs` | The BepInEx plugin: loads map bundles, adds the district to the tablet, dresses clients, fixes shaders, thins wires |
-| `EmbrCustomMaps.csproj` / `.sln` | Visual Studio project for the plugin |
+| `Plugin.cs`, `District.cs`, `Holiday.cs`, `MeshKit.cs`, `CustomMapsApi.cs` | The BepInEx plugin: loads map bundles, adds districts and tablet buttons, dresses clients, fixes shaders, thins wires; `CustomMapsApi` lets other mods (L2EmbrSurf) use it |
+| `EmbrCustomMaps.csproj` | Visual Studio project for the plugin (solution: `../EmbrMods.sln`, with the other two mods) |
 | `UnityEditor/` | Editor scripts for the Unity project (map tools, the First Ave: Christmas builder, survey tool) |
 | `config/com.embrmods.custommaps.cfg` | Example plugin config with the Holiday District set up |
 | `PROJECT.md` | Development log and technical notes |

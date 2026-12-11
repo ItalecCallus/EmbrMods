@@ -11,7 +11,7 @@ namespace EmbrModMenu
     // Embr Mod Menu: the F1 menu (player, world, visual, fun, wacky, debug, network), rainbow fire, map
     // boundaries switch, and the Rescue Belt in the loadout's belt slot. Works on its own; Custom Rescue
     // Maps and L2EmbrSurf add their own tabs through MenuApi when they are installed.
-    [BepInPlugin(Guid, "Embr Mod Menu", "1.0.0")]
+    [BepInPlugin(Guid, "Embr Mod Menu", "1.0.1")]
     public class ModMenuPlugin : BaseUnityPlugin
     {
         public const string Guid = "com.embrmods.modmenu";

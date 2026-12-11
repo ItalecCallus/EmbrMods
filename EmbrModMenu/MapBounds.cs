@@ -6,7 +6,7 @@ using UnityEngine;
 namespace EmbrModMenu
 {
     // No map boundaries (World tab, host). Embr keeps you in a level three ways (found in the stock scenes):
-    //   - "Level Bounds" / "LevelBounds": invisible mesh-collider walls around the playable area, plus
+    //   - "Level Bounds" / "LevelBounds" / "Level Boundary": invisible walls around the playable area, plus
     //     OutOfBoundsTeleport triggers ("TeleportRespawn*", "SpawnReset*") that put you back at your spawn;
     //   - stray "Invisible Wall" box colliders;
     //   - KillPit triggers that hurt you and respawn you.
@@ -49,16 +49,32 @@ namespace EmbrModMenu
             }
         }
 
+        // The walls around a stock level, found two ways (names differ per level: "Level Bounds" on First Ave,
+        // "LevelBounds" on Oscar, "Level Boundary" on Uniform; walls are "collider wall", "Cube"...):
+        //  - every object whose name contains "Bound" or "Invisible Wall";
+        //  - the parent of every OutOfBoundsTeleport trigger, when that parent is a small group (the
+        //    triggers sit next to the walls), never a big level root.
         internal static IEnumerable<Collider> Walls()
         {
-            foreach (var root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            var groups = new HashSet<Transform>();
+            foreach (var root in scene.GetRootGameObjects())
                 foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 {
                     string n = t.name;
-                    if (n.IndexOf("Bounds", System.StringComparison.OrdinalIgnoreCase) < 0 && n.IndexOf("Invisible Wall", System.StringComparison.OrdinalIgnoreCase) < 0
-                        && n.IndexOf("InvisibleWall", System.StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    foreach (var c in t.GetComponentsInChildren<Collider>(true)) if (!c.isTrigger) yield return c;
+                    if (n.IndexOf("Bound", System.StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Invisible Wall", System.StringComparison.OrdinalIgnoreCase) >= 0
+                        || n.IndexOf("InvisibleWall", System.StringComparison.OrdinalIgnoreCase) >= 0) groups.Add(t);
                 }
+            foreach (var tp in Resources.FindObjectsOfTypeAll<OutOfBoundsTeleport>())
+            {
+                if (tp == null || tp.gameObject.scene != scene || tp.transform.parent == null) continue;
+                var parent = tp.transform.parent;
+                if (parent.GetComponentsInChildren<Collider>(true).Length <= 24) groups.Add(parent);
+            }
+            var seen = new HashSet<Collider>();
+            foreach (var g in groups)
+                foreach (var c in g.GetComponentsInChildren<Collider>(true))
+                    if (!c.isTrigger && seen.Add(c)) yield return c;
         }
     }
 

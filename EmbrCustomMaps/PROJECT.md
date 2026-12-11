@@ -555,3 +555,9 @@ The old First Ave house is gone. The map is now a warm, modern log lodge with a 
 - **Indicator.** A map with a track gets "CUSTOM MUSIC: title" as the first line of its tablet description (shown when its pin is selected), and the mod menu's Surf tab shows the current map's music.
 - The music files are not in the repo (copyrighted); they only live in the game folder.
 - **Standalone.** A district's pins now always wait for their bundle, so Custom Rescue Maps works with an empty maps folder (as the framework L2EmbrSurf needs).
+
+## Round: boundary fix for Summit, repo check (2026-12-11, Mod Menu 1.0.1, L2EmbrSurf 1.0.1)
+
+- RescueUniform (Summit's base) names its wall group "Level Boundary" (walls are plain "Cube" box colliders), which the name match ("Bounds") missed, so Summit kept its invisible walls. Walls are now found by name ("Bound", "Invisible Wall") and also as the siblings of every `OutOfBoundsTeleport` trigger (its parent group, when that group holds at most 24 colliders, so a whole level root is never touched). Checked against RescueKilo ("Level Bounds": collider walls + TeleportRespawn*), RescueOscar ("LevelBounds": Cube mesh walls + SpawnReset*) and RescueUniform ("Level Boundary": Cube box walls + OutofBoundsSpawnReset*).
+- The repo moved to ItalecCallus/EmbrMods (three projects); releases are published by `.github/workflows/release.yml` from `dist/`.
+

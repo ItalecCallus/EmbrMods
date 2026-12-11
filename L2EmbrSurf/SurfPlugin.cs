@@ -15,7 +15,7 @@ namespace L2EmbrSurf
     // districts behind an "L2EmbrSurf" button on the tablet, course rules and HUD, and no map boundaries
     // on surf maps. Needs Embr Custom Rescue Maps (map loading, districts); adds a Surf tab to Embr Mod
     // Menu when that is installed.
-    [BepInPlugin(Guid, "L2EmbrSurf", "1.0.0")]
+    [BepInPlugin(Guid, "L2EmbrSurf", "1.0.1")]
     [BepInDependency("com.embrmods.custommaps", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("com.embrmods.modmenu", BepInDependency.DependencyFlags.SoftDependency)]
     public class SurfPlugin : BaseUnityPlugin
@@ -128,15 +128,36 @@ namespace L2EmbrSurf
             if (now == scene) return;
             scene = now;
             int n = 0;
-            foreach (var root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
+            foreach (var c in FindWalls()) if (c.enabled) { c.enabled = false; n++; }
+            SurfPlugin.Log.LogInfo("Surf: removed " + n + " boundary walls.");
+        }
+
+        // The walls around a stock level, found two ways (names differ per level: "Level Bounds" on First Ave,
+        // "LevelBounds" on Oscar, "Level Boundary" on Uniform; walls are "collider wall", "Cube"...):
+        //  - every object whose name contains "Bound" or "Invisible Wall";
+        //  - the parent of every OutOfBoundsTeleport trigger, when that parent is a small group (the
+        //    triggers sit next to the walls), never a big level root.
+        internal static IEnumerable<Collider> FindWalls()
+        {
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            var groups = new HashSet<Transform>();
+            foreach (var root in scene.GetRootGameObjects())
                 foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 {
-                    string name = t.name;
-                    if (name.IndexOf("Bounds", System.StringComparison.OrdinalIgnoreCase) < 0 && name.IndexOf("Invisible Wall", System.StringComparison.OrdinalIgnoreCase) < 0
-                        && name.IndexOf("InvisibleWall", System.StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    foreach (var c in t.GetComponentsInChildren<Collider>(true)) if (!c.isTrigger && c.enabled) { c.enabled = false; n++; }
+                    string n = t.name;
+                    if (n.IndexOf("Bound", System.StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Invisible Wall", System.StringComparison.OrdinalIgnoreCase) >= 0
+                        || n.IndexOf("InvisibleWall", System.StringComparison.OrdinalIgnoreCase) >= 0) groups.Add(t);
                 }
-            SurfPlugin.Log.LogInfo("Surf: removed " + n + " boundary walls.");
+            foreach (var tp in Resources.FindObjectsOfTypeAll<OutOfBoundsTeleport>())
+            {
+                if (tp == null || tp.gameObject.scene != scene || tp.transform.parent == null) continue;
+                var parent = tp.transform.parent;
+                if (parent.GetComponentsInChildren<Collider>(true).Length <= 24) groups.Add(parent);
+            }
+            var seen = new HashSet<Collider>();
+            foreach (var g in groups)
+                foreach (var c in g.GetComponentsInChildren<Collider>(true))
+                    if (!c.isTrigger && seen.Add(c)) yield return c;
         }
     }
 
