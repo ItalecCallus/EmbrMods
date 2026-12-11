@@ -1,0 +1,30 @@
+# Visual Studio / build output
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+
+# Built map bundles and anything exported from the game (never commit these: they contain
+# Embr's own assets, which belong to its developers)
+Builds/
+*.manifest
+maps/
+ExportedProject/
+Scripts/
+*.unity
+*.prefab
+*.asset
+*.mat
+*.png
+!docs/*.png
+
+# OS clutter
+Thumbs.db
+.DS_Store
+
+# Music for L2EmbrSurf maps (copyrighted tracks): only in the game folder
+*.ogg
+*.mp3
+*.m4a
