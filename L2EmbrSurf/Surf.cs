@@ -62,8 +62,10 @@ namespace L2EmbrSurf
         //                  caps the speed along the wish direction at 30 u/s and adds at most
         //                  sv_airaccelerate * wishspeed * tick.
         //   TryPlayerMove  velocity clipped (ClipVelocity, overbounce 1) on every touched plane, with the
-        //                  two-plane crease rule. A rampbug guard gives back speed lost on a ramp seam
-        //                  when nothing real is in the way.
+        //                  two-plane crease rule. Ramps are moved against by our own collide-and-slide
+        //                  (capsule sweeps, up to 4 bumps, face normals, depenetration); PhysX collision
+        //                  between the player and the ramps is switched off, so its contact solver can't
+        //                  bleed speed at triangle seams. Our own velocity is carried between steps.
         //   Gravity        sv_gravity (800 u/s2) applied here, Unity's gravity cancelled while this runs.
         //   Ground         on surf maps Source's ground movement replaces Embr's: Friction (sv_friction 4,
         //                  sv_stopspeed 75), Accelerate (sv_accelerate 5), the CS:S jump (sqrt(2*800*57)
@@ -92,8 +94,13 @@ namespace L2EmbrSurf
         private const float PlayerHull = 72f;          // CS:S standing hull height, units
 
         private static float tickAcc, lastYaw;
-        private static bool jumpHeldBefore, lastRamp;
-        private static Vector3 lastSet, lastRampNormal;
+        private static bool jumpHeldBefore;
+        private static Vector3 ourVel, lastWritten;              // our true velocity / what we wrote to the rigidbody
+        internal static Vector3 Velocity { get { return ourVel; } }
+        private static readonly HashSet<Collider> ramps = new HashSet<Collider>();
+        private static readonly List<Collider> ignoring = new List<Collider>();   // player colliders ignoring the ramps
+        private static readonly List<Vector3> hitPlanes = new List<Vector3>();
+        private const float Skin = 0.01f;
         private static CollisionDetectionMode oldCcd = CollisionDetectionMode.Discrete;
         private static readonly List<Vector3> planes = new List<Vector3>();
 
@@ -130,6 +137,9 @@ namespace L2EmbrSurf
                 if (!hit || h.normal.y > best.normal.y) { best = h; hit = true; bestGap = gap; }
             }
             var v = rb.velocity;
+            // carry our own velocity between steps; adopt the rigidbody's only if something else changed it
+            // (a teleport, a platform, an explosion)
+            if (Surfing && (v - lastWritten).sqrMagnitude < 0.25f) v = ourVel;
             float g = Gravity.Value;
             bool ground = hit && best.normal.y >= StandNormal && bestGap <= GroundGap * Unit + 0.02f && v.y / Unit <= NonJumpVelocity;
             bool jumpHeld = JumpHeld(rfpc);
@@ -147,23 +157,11 @@ namespace L2EmbrSurf
                 cap.sharedMaterial = Slick();
                 oldCcd = rb.collisionDetectionMode;
                 rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-                tickAcc = 0f; lastRamp = false;
+                tickAcc = 0f;
                 // the game just jumped us off its ground: give the jump CS's height under CS gravity
                 if (!ground && rfpc.Jumping && v.y > 0.5f) v.y = Mathf.Sqrt(2f * g * JumpHeight) * Unit;
             }
             rb.drag = 0f;
-
-            // rampbug guard: last tick we were sliding a ramp and set a velocity along it; if the physics
-            // step took a big bite out of it while we are still on the same ramp and nothing is ahead, it
-            // was a seam between ramp triangles, not a wall, so give the speed back
-            Vector3 rampN = Vector3.zero; bool onRamp = false;
-            foreach (var n in planes) if (n.y < StandNormal && n.y > 0.01f) { rampN = n; onRamp = true; break; }
-            if (wasOurs && lastRamp && onRamp && !ground && Vector3.Dot(rampN, lastRampNormal) > 0.97f)
-            {
-                float want = lastSet.magnitude, got = v.magnitude;
-                if (want - got > Mathf.Max(1f, want * 0.15f) && !Blocked(rb, centre, r, lastSet, rampN))
-                    v = ClipVelocity(lastSet, rampN);
-            }
 
             // view yaw, interpolated over the sub-ticks
             var cam = p.PlayerCamera != null ? p.PlayerCamera.transform : p.transform;
@@ -215,12 +213,14 @@ namespace L2EmbrSurf
             v = u * Unit;
             if (MaxSpeed.Value > 0 && v.magnitude > MaxSpeed.Value) v = v.normalized * MaxSpeed.Value;   // sv_maxvelocity
 
-            // StayOnGround: snap down the small gap so walking down a gentle slope doesn't float
-            if (ground && bestGap > 0.004f) rb.position += Vector3.down * Mathf.Min(bestGap, GroundGap * Unit);
-
-            rb.velocity = v;
+            // where this step takes us: our own sweep against the ramps, then the StayOnGround snap
+            float dt = Time.fixedDeltaTime;
+            Vector3 off = ramps.Count > 0 ? SlideRamps(p, cap, centre, rFull, halfH, ref v, dt) : v * dt;
+            if (ground && bestGap > 0.004f) off += Vector3.down * Mathf.Min(bestGap, GroundGap * Unit);
+            ourVel = v;
+            lastWritten = off / dt;                                   // PhysX integrates exactly this displacement
+            rb.velocity = lastWritten;
             rb.AddForce(-Physics.gravity, ForceMode.Acceleration);   // our gravity replaces Unity's
-            lastSet = v; lastRamp = onRamp && !ground && !jumped; lastRampNormal = rampN;
 
             // tell the game (and its animations) where we are
             Airborne = !ground;
@@ -297,18 +297,88 @@ namespace L2EmbrSurf
             vel *= newspeed / speed;
         }
 
-        // is something other than the ramp we're on in the way of this velocity?
-        private static bool Blocked(Rigidbody rb, Vector3 centre, float r, Vector3 vel, Vector3 rampN)
+        // ---- ramps: TryPlayerMove against the surf ramps (PhysX never collides us with them)
+        private static void FindRamps(Transform root)
         {
-            float dist = vel.magnitude * Time.fixedDeltaTime * 2f + 0.1f;
-            if (vel.sqrMagnitude < 0.01f) return false;
-            foreach (var h in Physics.SphereCastAll(centre, r, vel.normalized, dist, ~0, QueryTriggerInteraction.Ignore))
+            ramps.Clear(); ignoring.Clear();
+            foreach (var c in root.GetComponentsInChildren<MeshCollider>(true))
+                if (!c.isTrigger && c.sharedMaterial != null && c.sharedMaterial.name.StartsWith("SurfRamp")) ramps.Add(c);
+            SurfPlugin.Log.LogInfo("Surf: " + ramps.Count + " ramps use Source collision.");
+        }
+
+        private static void IgnoreRamps(EmbrPlayer p, bool on)
+        {
+            if (on && ignoring.Count > 0 && ignoring.TrueForAll(c => c != null)) return;
+            if (!on)
             {
-                if (h.collider == null || h.collider.attachedRigidbody == rb || h.collider.GetComponentInParent<EmbrPlayer>() != null) continue;
-                if (Vector3.Dot(h.normal, rampN) > 0.97f) continue;      // the ramp itself
-                return true;
+                foreach (var c in ignoring) if (c != null) foreach (var r in ramps) if (r != null) Physics.IgnoreCollision(c, r, false);
+                ignoring.Clear(); return;
             }
-            return false;
+            ignoring.Clear();
+            foreach (var c in p.GetComponentsInChildren<Collider>(true))
+            {
+                if (c == null || c.isTrigger) continue;
+                foreach (var r in ramps) if (r != null) Physics.IgnoreCollision(c, r, true);
+                ignoring.Add(c);
+            }
+        }
+
+        // Source's TryPlayerMove: sweep the capsule along the velocity, stop at the first ramp, clip the
+        // velocity against every plane hit so far (crease rule included), go on with the time left; 4 bumps.
+        // Returns the displacement for this step; vel comes back clipped.
+        private static Vector3 SlideRamps(EmbrPlayer p, CapsuleCollider cap, Vector3 centre, float rFull, float halfH, ref Vector3 vel, float dt)
+        {
+            IgnoreRamps(p, true);
+            Vector3 axis = cap.transform.up * Mathf.Max(0f, halfH - rFull);
+            float rad = rFull * 0.98f;
+            Vector3 off = Vector3.zero;
+
+            // out of any ramp we ended up inside
+            foreach (var r in ramps)
+            {
+                if (r == null) continue;
+                Vector3 d; float depth;
+                if (Physics.ComputePenetration(cap, cap.transform.position, cap.transform.rotation, r, r.transform.position, r.transform.rotation, out d, out depth) && depth > 0f)
+                {
+                    off += d * (depth + 0.002f);
+                    if (Vector3.Dot(vel, d) < 0f) vel = ClipVelocity(vel, d);
+                }
+            }
+
+            hitPlanes.Clear();
+            float left = dt;
+            for (int bump = 0; bump < 4 && left > 0f; bump++)
+            {
+                Vector3 move = vel * left; float dist = move.magnitude;
+                if (dist < 1e-5f) break;
+                Vector3 dir = move / dist, c = centre + off;
+                bool any = false; float bd = dist + Skin; Vector3 bn = Vector3.zero;
+                foreach (var h in Physics.CapsuleCastAll(c + axis, c - axis, rad, dir, dist + Skin, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    if (h.collider == null || !ramps.Contains(h.collider)) continue;
+                    if (h.distance <= 0f && h.point == Vector3.zero) continue;      // started inside: depenetration's job
+                    Vector3 n = FaceNormal(h);
+                    if (Vector3.Dot(dir, n) > -0.001f) continue;                     // grazing or moving away
+                    if (h.distance < bd) { bd = h.distance; bn = n; any = true; }
+                }
+                if (!any) { off += move; break; }
+                float travel = Mathf.Max(0f, bd - Skin);
+                off += dir * travel;
+                left *= 1f - Mathf.Clamp01(travel / dist);
+                if (!hitPlanes.Any(n => Vector3.Dot(n, bn) > 0.999f)) hitPlanes.Add(bn);
+                vel = ClipPlanes(vel, hitPlanes);
+                if (vel.sqrMagnitude < 1e-6f) break;
+            }
+            return off;
+        }
+
+        // the triangle's own normal: a sweep that touches an edge between two triangles reports a blended
+        // normal, which would clip speed off at every seam (Unity's version of Source's rampbug)
+        private static Vector3 FaceNormal(RaycastHit h)
+        {
+            RaycastHit f;
+            if (h.collider.Raycast(new Ray(h.point + h.normal * 0.05f, -h.normal), out f, 0.15f)) return f.normal;
+            return h.normal;
         }
 
         private static bool JumpHeld(RigidbodyFirstPersonController rfpc)
@@ -334,6 +404,7 @@ namespace L2EmbrSurf
         {
             if (!Surfing) return;
             Surfing = false; Airborne = false;
+            if (p != null) IgnoreRamps(p, false);
             var cap = p != null && p.movementController != null ? p.movementController.Capsule : null;
             PhysicMaterial m;
             if (cap != null && capsuleMat.TryGetValue(cap.GetInstanceID(), out m)) { cap.sharedMaterial = m; capsuleMat.Remove(cap.GetInstanceID()); }
@@ -363,8 +434,10 @@ namespace L2EmbrSurf
         {
             Surfing = false; capsuleMat.Clear();
             Course = null; inCourse = false; running = false; placed = false; haveSpawn = false; firstSeen = -1f; finishTime = -1f; splits.Clear(); pad = null;
+            ramps.Clear(); ignoring.Clear();
             var root = GameObject.Find("SurfCourse");
             if (root == null) return;
+            FindRamps(root.transform);
             var list = new List<Stage>();
             for (int i = 1; i <= 32; i++)
             {
@@ -568,7 +641,7 @@ namespace L2EmbrSurf
             // speed, bottom centre, like surf servers
             if (p.rigidbody != null && (Course != null || Surfing))
             {
-                var v = p.rigidbody.velocity; v.y = 0;
+                var v = Surfing ? ourVel : p.rigidbody.velocity; v.y = 0;
                 float ms = v.magnitude;
                 m.HudText(new Rect(W / 2 - 150, H - 96, 300, 40), Mathf.RoundToInt(ms / Unit) + " u/s", 30, Surfing ? new Color(0.45f, 0.9f, 1f) : Color.white);
                 m.HudText(new Rect(W / 2 - 150, H - 64, 300, 22), ms.ToString("0.0") + " m/s", 14, new Color(0.8f, 0.85f, 0.95f));

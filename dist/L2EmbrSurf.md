@@ -13,3 +13,5 @@
 **1.0.2:** fixes the over-bright surf maps (extra suns switched off, calmer ambient) and removes the speed cap.
 
 **1.1.0:** surf movement is now a port of Source's (CS:S) movement code: 66-tick sub-stepping, sv_airaccelerate 150, sv_gravity 800, Source ramp clipping with a rampbug guard, CS ground friction and jump, auto bunnyhop, no speed cap. Settings in the Surf tab.
+
+**1.1.1:** ramps use Source-style collision (our own sweep and slide, no PhysX contact), fixing speed loss while holding into a ramp.

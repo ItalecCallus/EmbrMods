@@ -15,7 +15,7 @@ namespace L2EmbrSurf
     // districts behind an "L2EmbrSurf" button on the tablet, course rules and HUD, and no map boundaries
     // on surf maps. Needs Embr Custom Rescue Maps (map loading, districts); adds a Surf tab to Embr Mod
     // Menu when that is installed.
-    [BepInPlugin(Guid, "L2EmbrSurf", "1.1.0")]
+    [BepInPlugin(Guid, "L2EmbrSurf", "1.1.1")]
     [BepInDependency("com.embrmods.custommaps", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("com.embrmods.modmenu", BepInDependency.DependencyFlags.SoftDependency)]
     public class SurfPlugin : BaseUnityPlugin
