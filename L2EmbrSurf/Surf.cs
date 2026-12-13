@@ -14,7 +14,9 @@ namespace L2EmbrSurf
     // below 0.7, steeper than ~45 degrees), the game's own movement code is skipped and replaced by
     // Source's air move: wish direction from WASD and your view's yaw, air acceleration capped to a
     // small wish speed (so turning the mouse with A or D held curves you and gains speed), no
-    // friction, and velocity clipped along the ramp face so gravity slides you along it. On flat
+    // friction, and velocity clipped along the ramp face so gravity slides you along it. No speed
+    // cap by default (MaxVelocity 0); continuous collision while surfing so high speed can't tunnel
+    // through a ramp. On flat
     // ground Embr's own movement runs as normal. Always on in surf maps; a menu switch turns it on
     // anywhere. Only your own character is affected, so it works in anyone's lobby.
     //
@@ -35,7 +37,8 @@ namespace L2EmbrSurf
         {
             Anywhere = cfg.Bind("Surf", "SurfMovementEverywhere", false, "Use surf movement on every map, not only surf maps.");
             AirAccel = cfg.Bind("Surf", "AirAccelerate", 150, "Air acceleration, like sv_airaccelerate (CS surf servers use 150-800; 12 is normal CS).");
-            MaxSpeed = cfg.Bind("Surf", "MaxSpeed", 60, "Speed limit while surfing, metres per second.");
+            // new key: the old MaxSpeed (60) is left behind in existing configs so the default is no cap
+            MaxSpeed = cfg.Bind("Surf", "MaxVelocity", 0, "Speed limit while surfing, metres per second, like sv_maxvelocity. 0 = no limit (default).");
             Gravity = cfg.Bind("Surf", "SurfGravity", 100, "Gravity while surfing, percent of the game's (CS uses about 15 m/s2; raise it for a heavier, faster feel).");
             EndJob = cfg.Bind("Surf", "EndJobOnFinish", true, "On surf maps, the job is won when the host finishes the course.");
             RestartKey = cfg.Bind("Surf", "RestartCourseKey", KeyCode.F7, "Back to the start of the surf course; resets the timer.");
@@ -86,6 +89,8 @@ namespace L2EmbrSurf
                 Traverse.Create(rfpc).Property("Grounded").SetValue(false);
                 if (!capsuleMat.ContainsKey(cap.GetInstanceID())) capsuleMat[cap.GetInstanceID()] = cap.sharedMaterial;
                 cap.sharedMaterial = Slick();
+                oldCcd = rb.collisionDetectionMode;
+                rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             }
             rb.drag = 0f;
             float dt = Time.fixedDeltaTime;
@@ -118,7 +123,7 @@ namespace L2EmbrSurf
                 float into = Vector3.Dot(v, best.normal);
                 if (into < 0f) v -= best.normal * into;
             }
-            if (v.magnitude > MaxSpeed.Value) v = v.normalized * MaxSpeed.Value;
+            if (MaxSpeed.Value > 0 && v.magnitude > MaxSpeed.Value) v = v.normalized * MaxSpeed.Value;
             rb.velocity = v;
             return true;
         }
@@ -143,7 +148,9 @@ namespace L2EmbrSurf
             var cap = p != null && p.movementController != null ? p.movementController.Capsule : null;
             PhysicMaterial m;
             if (cap != null && capsuleMat.TryGetValue(cap.GetInstanceID(), out m)) { cap.sharedMaterial = m; capsuleMat.Remove(cap.GetInstanceID()); }
+            if (p != null && p.rigidbody != null) p.rigidbody.collisionDetectionMode = oldCcd;
         }
+        private static CollisionDetectionMode oldCcd = CollisionDetectionMode.Discrete;
 
         private static PhysicMaterial Slick()
         {
@@ -185,7 +192,32 @@ namespace L2EmbrSurf
             if (list.Count == 0) return;
             Course = list;
             MapName = SceneManager.GetActiveScene().name;
+            FixLighting();
             SurfPlugin.Log.LogInfo("Surf: course with " + list.Count + " stages in " + MapName + ".");
+        }
+
+        // Surf map bundles built before 1.0.2 turned every directional light of the old level into a copy
+        // of the sun (6 on Skyline, 4 on Summit, all at the same angle), which blew out the ramps. Keep
+        // one sun at a normal strength, switch the rest off and calm the ambient light a little.
+        private static void FixLighting()
+        {
+            var scene = SceneManager.GetActiveScene();
+            Light sun = RenderSettings.sun; int off = 0;
+            foreach (var l in Resources.FindObjectsOfTypeAll<Light>())
+            {
+                if (l == null || l.type != LightType.Directional || l.gameObject.scene != scene) continue;
+                if (sun == null || sun.gameObject.scene != scene) sun = l;
+                if (l == sun) continue;
+                if (l.enabled) { l.enabled = false; off++; }
+            }
+            if (sun != null) { sun.enabled = true; sun.intensity = Mathf.Min(sun.intensity, 1f); }
+            float lum = RenderSettings.ambientEquatorColor.maxColorComponent;
+            if (lum > 0.6f)
+            {
+                float k = 0.6f / lum;
+                RenderSettings.ambientSkyColor *= k; RenderSettings.ambientEquatorColor *= k; RenderSettings.ambientGroundColor *= k;
+            }
+            if (off > 0) SurfPlugin.Log.LogInfo("Surf: lighting fixed, " + off + " extra suns switched off.");
         }
 
         // every frame, from the menu's Update

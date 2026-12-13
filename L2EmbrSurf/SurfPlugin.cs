@@ -15,7 +15,7 @@ namespace L2EmbrSurf
     // districts behind an "L2EmbrSurf" button on the tablet, course rules and HUD, and no map boundaries
     // on surf maps. Needs Embr Custom Rescue Maps (map loading, districts); adds a Surf tab to Embr Mod
     // Menu when that is installed.
-    [BepInPlugin(Guid, "L2EmbrSurf", "1.0.1")]
+    [BepInPlugin(Guid, "L2EmbrSurf", "1.0.2")]
     [BepInDependency("com.embrmods.custommaps", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("com.embrmods.modmenu", BepInDependency.DependencyFlags.SoftDependency)]
     public class SurfPlugin : BaseUnityPlugin
@@ -190,7 +190,7 @@ namespace L2EmbrSurf
             y += 68;
             float s3 = (w - 24) / 3;
             EmbrModMenu.MenuApi.Slider(new Rect(0, y, s3, 84), "Air accelerate", Surf.AirAccel, 10, 1000, Surf.AirAccel.Value.ToString(), 10);
-            EmbrModMenu.MenuApi.Slider(new Rect(s3 + 12, y, s3, 84), "Surf speed limit", Surf.MaxSpeed, 20, 120, Surf.MaxSpeed.Value + " m/s", 5);
+            EmbrModMenu.MenuApi.Slider(new Rect(s3 + 12, y, s3, 84), "Speed limit", Surf.MaxSpeed, 0, 120, Surf.MaxSpeed.Value == 0 ? "None" : Surf.MaxSpeed.Value + " m/s", 5);
             EmbrModMenu.MenuApi.Slider(new Rect(2 * (s3 + 12), y, s3, 84), "Surf gravity", Surf.Gravity, 50, 250, Surf.Gravity.Value + "%", 5);
             y += 98;
             EmbrModMenu.MenuApi.Toggle(new Rect(0, y, tw, 56), "Finishing wins the job", "Surf maps, host only", Surf.EndJob, host);

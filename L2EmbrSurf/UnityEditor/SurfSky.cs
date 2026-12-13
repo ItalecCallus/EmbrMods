@@ -232,9 +232,12 @@ public static partial class HolidayMapTools
 
         RenderSettings.skybox = mat;
         RenderSettings.ambientMode = AmbientMode.Trilight;
-        RenderSettings.ambientSkyColor = Color.Lerp(look.Zenith, Color.white, 0.35f);
-        RenderSettings.ambientEquatorColor = Color.Lerp(look.Horizon, Color.white, 0.15f);
-        RenderSettings.ambientGroundColor = Color.Lerp(look.Below, Color.white, 0.2f);
+        // calm ambient: the sky's own colours, brightest band no higher than 0.6
+        Color sky = Color.Lerp(look.Zenith, Color.white, 0.2f), eq = look.Horizon, gr = look.Below;
+        float k = Mathf.Min(1f, 0.6f / Mathf.Max(0.01f, eq.maxColorComponent));
+        RenderSettings.ambientSkyColor = sky * k;
+        RenderSettings.ambientEquatorColor = eq * k;
+        RenderSettings.ambientGroundColor = gr * k;
         RenderSettings.ambientIntensity = 1f;
         RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
         RenderSettings.fog = true;
@@ -252,10 +255,12 @@ public static partial class HolidayMapTools
             var l = go.AddComponent<Light>(); l.type = LightType.Directional; l.shadows = LightShadows.Soft;
             suns.Add(l);
         }
+        // one sun only: the level's extra directional lights (fills) would all become suns and stack
+        for (int i = suns.Count - 1; i >= 1; i--) { Object.DestroyImmediate(suns[i]); suns.RemoveAt(i); }
         foreach (var l in suns)
         {
             l.color = look.Sun;
-            l.intensity = 1.1f;
+            l.intensity = 1f;
             l.lightmapBakeType = LightmapBakeType.Realtime;
             l.transform.rotation = Quaternion.Euler(look.SunPitch, look.SunYaw, 0f);
         }
