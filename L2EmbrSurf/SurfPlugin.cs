@@ -15,7 +15,7 @@ namespace L2EmbrSurf
     // districts behind an "L2EmbrSurf" button on the tablet, course rules and HUD, and no map boundaries
     // on surf maps. Needs Embr Custom Rescue Maps (map loading, districts); adds a Surf tab to Embr Mod
     // Menu when that is installed.
-    [BepInPlugin(Guid, "L2EmbrSurf", "1.0.2")]
+    [BepInPlugin(Guid, "L2EmbrSurf", "1.1.0")]
     [BepInDependency("com.embrmods.custommaps", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("com.embrmods.modmenu", BepInDependency.DependencyFlags.SoftDependency)]
     public class SurfPlugin : BaseUnityPlugin
@@ -191,7 +191,11 @@ namespace L2EmbrSurf
             float s3 = (w - 24) / 3;
             EmbrModMenu.MenuApi.Slider(new Rect(0, y, s3, 84), "Air accelerate", Surf.AirAccel, 10, 1000, Surf.AirAccel.Value.ToString(), 10);
             EmbrModMenu.MenuApi.Slider(new Rect(s3 + 12, y, s3, 84), "Speed limit", Surf.MaxSpeed, 0, 120, Surf.MaxSpeed.Value == 0 ? "None" : Surf.MaxSpeed.Value + " m/s", 5);
-            EmbrModMenu.MenuApi.Slider(new Rect(2 * (s3 + 12), y, s3, 84), "Surf gravity", Surf.Gravity, 50, 250, Surf.Gravity.Value + "%", 5);
+            EmbrModMenu.MenuApi.Slider(new Rect(2 * (s3 + 12), y, s3, 84), "Gravity (sv_gravity)", Surf.Gravity, 200, 1600, Surf.Gravity.Value.ToString(), 50);
+            y += 98;
+            EmbrModMenu.MenuApi.Slider(new Rect(0, y, s3, 84), "Tickrate", Surf.Tickrate, 33, 128, Surf.Tickrate.Value.ToString(), 1);
+            EmbrModMenu.MenuApi.Toggle(new Rect(s3 + 12, y + 14, s3, 56), "Auto bunnyhop", "Hold jump to keep hopping", Surf.AutoBhop);
+            EmbrModMenu.MenuApi.Toggle(new Rect(2 * (s3 + 12), y + 14, s3, 56), "CS ground movement", "Surf maps: CS walk and jump", Surf.SourceGround);
             y += 98;
             EmbrModMenu.MenuApi.Toggle(new Rect(0, y, tw, 56), "Finishing wins the job", "Surf maps, host only", Surf.EndJob, host);
             var track = SurfMusic.TrackFor(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
@@ -199,7 +203,7 @@ namespace L2EmbrSurf
             EmbrModMenu.MenuApi.Text(new Rect(tw + 28, y + 6, tw - 32, 24), "Music", 18, Color.white, true);
             EmbrModMenu.MenuApi.Text(new Rect(tw + 28, y + 30, tw - 32, 20), track != null ? "Custom: " + track.Title : "The level's own music", 13, track != null ? EmbrModMenu.MenuApi.Orange : EmbrModMenu.MenuApi.Muted);
             y += 68;
-            EmbrModMenu.MenuApi.Text(new Rect(0, y, w, 60), "Air accelerate works like CS's sv_airaccelerate: 150 is a normal surf server, 800 is easy mode, 12 is plain CS. Hold A or D and turn the mouse the same way to curve and gain speed. Keys: " + Surf.RestartKey.Value + " restart course, " + Surf.StageKey.Value + " restart stage. Surf maps have no fire and no map boundaries.", 12, EmbrModMenu.MenuApi.Muted, false, TextAnchor.UpperLeft, true);
+            EmbrModMenu.MenuApi.Text(new Rect(0, y, w, 60), "CS:S movement port: values are CS:S server settings (1 unit = player height / 72). Air accelerate 150 is a normal surf server, 800 is easy mode, 10 is plain CS; gravity 800 and tickrate 66 are CS:S defaults (100 feels like most surf servers). Hold A or D and turn the mouse the same way to curve and gain speed. Keys: " + Surf.RestartKey.Value + " restart course, " + Surf.StageKey.Value + " restart stage. Surf maps have no fire and no map boundaries.", 12, EmbrModMenu.MenuApi.Muted, false, TextAnchor.UpperLeft, true);
             return y + 64;
         }
     }

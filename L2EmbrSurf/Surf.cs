@@ -10,15 +10,12 @@ namespace L2EmbrSurf
 {
     // Surf, as in Counter-Strike surf maps: Source-engine style air movement in Embr.
     //
-    // Physics (Surf movement): while you are in the air or on a slope too steep to stand on (normal.y
-    // below 0.7, steeper than ~45 degrees), the game's own movement code is skipped and replaced by
-    // Source's air move: wish direction from WASD and your view's yaw, air acceleration capped to a
-    // small wish speed (so turning the mouse with A or D held curves you and gains speed), no
-    // friction, and velocity clipped along the ramp face so gravity slides you along it. No speed
-    // cap by default (MaxVelocity 0); continuous collision while surfing so high speed can't tunnel
-    // through a ramp. On flat
-    // ground Embr's own movement runs as normal. Always on in surf maps; a menu switch turns it on
-    // anywhere. Only your own character is affected, so it works in anyone's lobby.
+    // Physics (Surf movement): a port of Source's CGameMovement (see the physics section): in the air
+    // and on slopes too steep to stand on (normal.y below 0.7) Source's AirMove replaces Embr's movement,
+    // at CS:S's 66 ticks, sv_airaccelerate, sv_gravity and no speed cap; on surf maps Source's ground
+    // movement (friction, accelerate, CS jump, auto bunnyhop) runs too. Always on in surf maps; a menu
+    // switch turns it on anywhere (flat ground there stays Embr's). Only your own character is
+    // affected, so it works in anyone's lobby.
     //
     // Course (surf maps): a scene with a root object "SurfCourse" holding "Stage1".."StageN". Each
     // stage's transform is its spawn point; its children are markers without colliders, read from
@@ -28,8 +25,8 @@ namespace L2EmbrSurf
     internal static class Surf
     {
         internal static ConfigEntry<bool> Anywhere;
-        internal static ConfigEntry<int> AirAccel, MaxSpeed, Gravity;
-        internal static ConfigEntry<bool> EndJob;
+        internal static ConfigEntry<int> AirAccel, MaxSpeed, Gravity, Tickrate;
+        internal static ConfigEntry<bool> EndJob, AutoBhop, SourceGround;
         internal static ConfigEntry<KeyCode> RestartKey, StageKey;
         private static ConfigEntry<string> bests;
 
@@ -39,7 +36,11 @@ namespace L2EmbrSurf
             AirAccel = cfg.Bind("Surf", "AirAccelerate", 150, "Air acceleration, like sv_airaccelerate (CS surf servers use 150-800; 12 is normal CS).");
             // new key: the old MaxSpeed (60) is left behind in existing configs so the default is no cap
             MaxSpeed = cfg.Bind("Surf", "MaxVelocity", 0, "Speed limit while surfing, metres per second, like sv_maxvelocity. 0 = no limit (default).");
-            Gravity = cfg.Bind("Surf", "SurfGravity", 100, "Gravity while surfing, percent of the game's (CS uses about 15 m/s2; raise it for a heavier, faster feel).");
+            // new key: the old SurfGravity (percent of Embr's) is left behind in existing configs
+            Gravity = cfg.Bind("Surf", "Gravity", 800, "sv_gravity in Hammer units/s2 while surf movement runs (CS:S 800; 1 unit = player height / 72).");
+            Tickrate = cfg.Bind("Surf", "Tickrate", 66, "Source ticks per second the movement runs at (CS:S 66; many surf servers 100). Air strafing gains per tick.");
+            AutoBhop = cfg.Bind("Surf", "AutoBunnyhop", true, "Holding jump re-jumps on landing with no ground friction (surf maps).");
+            SourceGround = cfg.Bind("Surf", "SourceGroundMovement", true, "On surf maps, walking and jumping use CS:S ground movement too (friction 4, accelerate 5, 57 unit jump).");
             EndJob = cfg.Bind("Surf", "EndJobOnFinish", true, "On surf maps, the job is won when the host finishes the course.");
             RestartKey = cfg.Bind("Surf", "RestartCourseKey", KeyCode.F7, "Back to the start of the surf course; resets the timer.");
             StageKey = cfg.Bind("Surf", "RestartStageKey", KeyCode.F8, "Back to the start of the current stage.");
@@ -48,17 +49,53 @@ namespace L2EmbrSurf
         }
 
         // ================================================================== physics
+        // A port of Source's CGameMovement (Source SDK 2013, game/shared/gamemovement.cpp), the movement
+        // CS:S runs. The maths is done in Hammer units and converted at the edges: 1 unit = the player's
+        // standing capsule height / 72 (the CS:S standing hull), so Embr's player is a CS player's size.
+        //   Ticks          runs at Tickrate (66, CS:S default) by sub-stepping each Unity physics step,
+        //                  with the view's yaw interpolated across the sub-ticks. Air strafing gains a
+        //                  little every tick, so the tick rate matters as much as sv_airaccelerate.
+        //   Categorize     on ground only when moving up slower than 140 u/s (NON_JUMP_VELOCITY) and
+        //                  within 2 units of a plane with normal.y >= 0.7; anything steeper is air, so
+        //                  a surf ramp is always air.
+        //   AirMove        wish velocity from fmove/smove 450 scaled to sv_maxspeed (250); AirAccelerate
+        //                  caps the speed along the wish direction at 30 u/s and adds at most
+        //                  sv_airaccelerate * wishspeed * tick.
+        //   TryPlayerMove  velocity clipped (ClipVelocity, overbounce 1) on every touched plane, with the
+        //                  two-plane crease rule. A rampbug guard gives back speed lost on a ramp seam
+        //                  when nothing real is in the way.
+        //   Gravity        sv_gravity (800 u/s2) applied here, Unity's gravity cancelled while this runs.
+        //   Ground         on surf maps Source's ground movement replaces Embr's: Friction (sv_friction 4,
+        //                  sv_stopspeed 75), Accelerate (sv_accelerate 5), the CS:S jump (sqrt(2*800*57)
+        //                  u/s, 57 unit jump) and auto bunnyhop when on (no friction on the jump tick, no
+        //                  1.1x speed clamp, as surf servers run). Elsewhere flat ground is Embr's own.
         internal static bool Active { get { return Course != null || (Anywhere.Value && !MovementBlocked()); } }
 
         // never in the lobby: surf movement there would fight the tablet and the truck
         private static bool MovementBlocked() { return LevelLoadCallbackManager.InLobby; }
-        internal static bool Surfing { get; private set; }
+        internal static bool Surfing { get; private set; }      // our movement is running this tick
+        internal static bool Airborne { get; private set; }     // ...and we are in the air or on a ramp
+        internal static float Unit = 0.025f;                    // metres per Hammer unit (set from the player)
         private static PhysicMaterial slick;
         private static readonly Dictionary<int, PhysicMaterial> capsuleMat = new Dictionary<int, PhysicMaterial>();
 
-        private const float WishSpeed = 8f;           // full wish speed, m/s (Source 250 u/s scaled to Embr)
-        private const float AirCap = 0.96f;           // Source caps air wish speed at 30 of 250 u/s
-        private const float StandNormal = 0.7f;       // Source: steeper than this is a surf ramp
+        private const float StandNormal = 0.7f;        // sv_standable_normal
+        private const float NonJumpVelocity = 140f;    // u/s up: never on ground
+        private const float AirSpeedCap = 30f;         // u/s, CGameMovement::GetAirSpeedCap
+        private const float MoveSpeed = 450f;          // cl_forwardspeed / cl_sidespeed
+        private const float RunSpeed = 250f;           // sv_maxspeed with the knife out
+        private const float GroundAccel = 5f;          // CS:S sv_accelerate
+        private const float GroundFriction = 4f;       // sv_friction
+        private const float StopSpeed = 75f;           // CS:S sv_stopspeed
+        private const float JumpHeight = 57f;          // CS:S jump: v = sqrt(2 * gravity * 57)
+        private const float GroundGap = 2f;            // units, CategorizePosition's trace
+        private const float PlayerHull = 72f;          // CS:S standing hull height, units
+
+        private static float tickAcc, lastYaw;
+        private static bool jumpHeldBefore, lastRamp;
+        private static Vector3 lastSet, lastRampNormal;
+        private static CollisionDetectionMode oldCcd = CollisionDetectionMode.Discrete;
+        private static readonly List<Vector3> planes = new List<Vector3>();
 
         // called from the RigidbodyFirstPersonController.FixedUpdate prefix; true = handled, skip the game's
         internal static bool DoSurf(RigidbodyFirstPersonController rfpc)
@@ -67,65 +104,217 @@ namespace L2EmbrSurf
             if (p == null || rfpc != p.movementController || !Active || rfpc.ladder != null) { Release(p); return false; }
             var rb = p.rigidbody; var cap = rfpc.Capsule;
             if (rb == null || cap == null || rb.isKinematic || !rb.useGravity) { Release(p); return false; }   // no gravity: flying
+            bool sourceGround = Course != null && SourceGround.Value;
 
-            // what is under us?
-            Vector3 centre = cap.transform.TransformPoint(cap.center);
+            // unit scale from the standing capsule (not the crouched one)
             float scale = cap.transform.lossyScale.y;
-            float r = cap.radius * scale * 0.92f, down = Mathf.Max(0.05f, cap.height * scale * 0.5f - cap.radius * scale) + 0.18f;
-            RaycastHit best = default(RaycastHit); bool hit = false;
-            foreach (var h in Physics.SphereCastAll(centre, r, Vector3.down, down, ~0, QueryTriggerInteraction.Ignore))
+            float standH = rfpc.DefaultCapsuleHeight > 0.1f ? rfpc.DefaultCapsuleHeight : cap.height;
+            Unit = Mathf.Clamp(standH * scale / PlayerHull, 0.01f, 0.06f);
+
+            // CategorizePosition: what is under and beside us?
+            Vector3 centre = cap.transform.TransformPoint(cap.center);
+            float rFull = cap.radius * scale, r = rFull * 0.92f;
+            float halfH = Mathf.Max(rFull, cap.height * scale * 0.5f);
+            float reach = (halfH - rFull) + 0.25f;
+            planes.Clear();
+            RaycastHit best = default(RaycastHit); bool hit = false; float bestGap = 99f;
+            foreach (var h in Physics.SphereCastAll(centre, r, Vector3.down, reach, ~0, QueryTriggerInteraction.Ignore))
             {
                 if (h.collider == null || h.collider.attachedRigidbody == rb || h.collider.GetComponentInParent<EmbrPlayer>() != null) continue;
                 if (h.distance <= 0f && h.point == Vector3.zero) continue;          // started inside: ignore
-                if (!hit || h.normal.y > best.normal.y) { best = h; hit = true; }
+                if (h.normal.y < -0.1f) continue;                                    // a ceiling, not under us
+                float ny = Mathf.Max(0.05f, h.normal.y);
+                float gap = h.distance - ((halfH - rFull) + (rFull - r) / ny);      // 0 when the capsule rests on it
+                if (gap > 0.06f) continue;                                           // not touching
+                if (!planes.Any(n => Vector3.Dot(n, h.normal) > 0.999f)) planes.Add(h.normal);
+                if (!hit || h.normal.y > best.normal.y) { best = h; hit = true; bestGap = gap; }
             }
-            bool stand = hit && best.normal.y >= StandNormal;
-            if (stand) { Release(p); return false; }   // flat ground: the game's movement
+            var v = rb.velocity;
+            float g = Gravity.Value;
+            bool ground = hit && best.normal.y >= StandNormal && bestGap <= GroundGap * Unit + 0.02f && v.y / Unit <= NonJumpVelocity;
+            bool jumpHeld = JumpHeld(rfpc);
+            bool jumpOk = !SurfUi.InputBlocked && !rfpc.MovementLocked && jumpHeld && (AutoBhop.Value || !jumpHeldBefore);
+            jumpHeldBefore = jumpHeld;
 
-            // take over
+            // flat ground off surf maps: the game's own movement
+            if (ground && !sourceGround) { Release(p); return false; }
+
+            bool wasOurs = Surfing, wasAir = Airborne;
             if (!Surfing)
             {
                 Surfing = true;
-                Traverse.Create(rfpc).Property("Grounded").SetValue(false);
                 if (!capsuleMat.ContainsKey(cap.GetInstanceID())) capsuleMat[cap.GetInstanceID()] = cap.sharedMaterial;
                 cap.sharedMaterial = Slick();
                 oldCcd = rb.collisionDetectionMode;
                 rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                tickAcc = 0f; lastRamp = false;
+                // the game just jumped us off its ground: give the jump CS's height under CS gravity
+                if (!ground && rfpc.Jumping && v.y > 0.5f) v.y = Mathf.Sqrt(2f * g * JumpHeight) * Unit;
             }
             rb.drag = 0f;
-            float dt = Time.fixedDeltaTime;
-            var v = rb.velocity;
 
-            // wish direction from WASD and the view's yaw (menu open: none)
-            // wish direction from the game's own move input (keyboard or controller, whatever is bound)
-            // and the view's yaw; nothing while the mod menu is open
-            Vector3 wish = Vector3.zero;
+            // rampbug guard: last tick we were sliding a ramp and set a velocity along it; if the physics
+            // step took a big bite out of it while we are still on the same ramp and nothing is ahead, it
+            // was a seam between ramp triangles, not a wall, so give the speed back
+            Vector3 rampN = Vector3.zero; bool onRamp = false;
+            foreach (var n in planes) if (n.y < StandNormal && n.y > 0.01f) { rampN = n; onRamp = true; break; }
+            if (wasOurs && lastRamp && onRamp && !ground && Vector3.Dot(rampN, lastRampNormal) > 0.97f)
+            {
+                float want = lastSet.magnitude, got = v.magnitude;
+                if (want - got > Mathf.Max(1f, want * 0.15f) && !Blocked(rb, centre, r, lastSet, rampN))
+                    v = ClipVelocity(lastSet, rampN);
+            }
+
+            // view yaw, interpolated over the sub-ticks
             var cam = p.PlayerCamera != null ? p.PlayerCamera.transform : p.transform;
-            Vector3 fwd = cam.forward; fwd.y = 0; fwd = fwd.sqrMagnitude > 0.001f ? fwd.normalized : p.transform.forward;
-            Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
-            if (!SurfUi.InputBlocked && !rfpc.MovementLocked)
+            Vector3 f = cam.forward;
+            float yaw = (f.x * f.x + f.z * f.z) > 1e-6f ? Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg : p.transform.eulerAngles.y;
+            if (!wasOurs) lastYaw = yaw;
+            Vector2 move = (!SurfUi.InputBlocked && !rfpc.MovementLocked) ? MoveInput(rfpc) : Vector2.zero;
+
+            // Source ticks inside this physics step
+            float tick = 1f / Mathf.Clamp(Tickrate.Value, 20, 200);
+            tickAcc += Time.fixedDeltaTime;
+            int ticks = Mathf.Min(8, Mathf.FloorToInt(tickAcc / tick));
+            tickAcc -= ticks * tick;
+
+            Vector3 u = v / Unit;               // velocity in units/s
+            bool jumped = false;
+            for (int i = 0; i < ticks; i++)
             {
-                Vector2 move = MoveInput(rfpc);
-                wish = fwd * move.y + right * move.x;
+                float a = Mathf.LerpAngle(lastYaw, yaw, (i + 1f) / ticks) * Mathf.Deg2Rad;
+                Vector3 fwd = new Vector3(Mathf.Sin(a), 0f, Mathf.Cos(a)), right = new Vector3(fwd.z, 0f, -fwd.x);
+                // CheckParameters: scale fmove/smove down to maxspeed
+                float fm = move.y * MoveSpeed, sm = move.x * MoveSpeed, spd = Mathf.Sqrt(fm * fm + sm * sm);
+                if (spd > RunSpeed) { fm *= RunSpeed / spd; sm *= RunSpeed / spd; }
+                Vector3 wishvel = fwd * fm + right * sm;
+                float wishspeed = Mathf.Min(wishvel.magnitude, RunSpeed);
+                Vector3 wishdir = wishspeed > 0.001f ? wishvel.normalized : Vector3.zero;
+
+                if (ground && jumpOk && !jumped)
+                {
+                    // CheckJumpButton: leave the ground, no friction this tick
+                    ground = false; jumped = true;
+                    u.y = Mathf.Sqrt(2f * g * JumpHeight);
+                }
+                if (ground)
+                {
+                    u.y = 0f;
+                    Friction(ref u, tick);
+                    Accelerate(ref u, wishdir, wishspeed, GroundAccel, tick);
+                    u = ClipVelocity(u, best.normal);              // along the ground plane
+                }
+                else
+                {
+                    u.y -= g * tick;
+                    if (wishspeed > 0.001f) AirAccelerate(ref u, wishdir, wishspeed, AirAccel.Value, tick);
+                    if (!jumped) u = ClipPlanes(u, planes);
+                }
             }
-            if (Gravity.Value != 100) rb.AddForce(Physics.gravity * (Gravity.Value / 100f - 1f), ForceMode.Acceleration);
-            if (wish.sqrMagnitude > 0.001f)
-            {
-                wish.Normalize();
-                // Source AirAccelerate: only the speed along wish below the cap can be added
-                float current = Vector3.Dot(v, wish);
-                float add = AirCap - current;
-                if (add > 0f) v += wish * Mathf.Min(add, AirAccel.Value * WishSpeed * dt);
-            }
-            // on a ramp face: no speed into the surface, so gravity slides you along it
-            if (hit)
-            {
-                float into = Vector3.Dot(v, best.normal);
-                if (into < 0f) v -= best.normal * into;
-            }
-            if (MaxSpeed.Value > 0 && v.magnitude > MaxSpeed.Value) v = v.normalized * MaxSpeed.Value;
+            if (ticks > 0) lastYaw = yaw;
+            v = u * Unit;
+            if (MaxSpeed.Value > 0 && v.magnitude > MaxSpeed.Value) v = v.normalized * MaxSpeed.Value;   // sv_maxvelocity
+
+            // StayOnGround: snap down the small gap so walking down a gentle slope doesn't float
+            if (ground && bestGap > 0.004f) rb.position += Vector3.down * Mathf.Min(bestGap, GroundGap * Unit);
+
             rb.velocity = v;
+            rb.AddForce(-Physics.gravity, ForceMode.Acceleration);   // our gravity replaces Unity's
+            lastSet = v; lastRamp = onRamp && !ground && !jumped; lastRampNormal = rampN;
+
+            // tell the game (and its animations) where we are
+            Airborne = !ground;
+            try
+            {
+                var tr = Traverse.Create(rfpc);
+                tr.Property("Grounded").SetValue(ground);
+                tr.Property("Jumping").SetValue(jumped || (Airborne && rfpc.Jumping));
+                if (p.animationController != null)
+                {
+                    if (jumped) p.animationController.Jump();
+                    else if (wasOurs && wasAir && ground) p.animationController.Land();
+                    else if (wasOurs && !wasAir && Airborne) p.animationController.Fall();
+                }
+            }
+            catch { }
             return true;
+        }
+
+        // ---- Source maths (all in units and units/s)
+        private static Vector3 ClipVelocity(Vector3 vin, Vector3 n)
+        {
+            float backoff = Vector3.Dot(vin, n);          // overbounce 1 (sv_bounce 0)
+            Vector3 o = vin - n * backoff;
+            float adjust = Vector3.Dot(o, n);             // make sure we aren't still moving through the plane
+            if (adjust < 0f) o -= n * adjust;
+            return o;
+        }
+
+        // TryPlayerMove's plane loop: clip against the planes we move into; two planes make a crease
+        private static Vector3 ClipPlanes(Vector3 vin, List<Vector3> all)
+        {
+            var into = all.Where(n => Vector3.Dot(vin, n) < 0f).ToList();
+            if (into.Count == 0) return vin;
+            for (int i = 0; i < into.Count; i++)
+            {
+                Vector3 o = ClipVelocity(vin, into[i]);
+                bool ok = true;
+                for (int j = 0; j < into.Count && ok; j++) if (j != i && Vector3.Dot(o, into[j]) < 0f) ok = false;
+                if (ok) return o;
+            }
+            if (into.Count == 2)
+            {
+                Vector3 dir = Vector3.Cross(into[0], into[1]).normalized;
+                return dir * Vector3.Dot(dir, vin);
+            }
+            return Vector3.zero;                          // wedged in a corner, as in Source
+        }
+
+        private static void AirAccelerate(ref Vector3 vel, Vector3 wishdir, float wishspeed, float accel, float dt)
+        {
+            float wishspd = Mathf.Min(wishspeed, AirSpeedCap);
+            float addspeed = wishspd - Vector3.Dot(vel, wishdir);
+            if (addspeed <= 0f) return;
+            float accelspeed = Mathf.Min(accel * wishspeed * dt, addspeed);   // surfaceFriction 1
+            vel += wishdir * accelspeed;
+        }
+
+        private static void Accelerate(ref Vector3 vel, Vector3 wishdir, float wishspeed, float accel, float dt)
+        {
+            if (wishspeed <= 0f) return;
+            float addspeed = wishspeed - Vector3.Dot(vel, wishdir);
+            if (addspeed <= 0f) return;
+            float accelspeed = Mathf.Min(accel * dt * wishspeed, addspeed);
+            vel += wishdir * accelspeed;
+        }
+
+        private static void Friction(ref Vector3 vel, float dt)
+        {
+            float speed = vel.magnitude;
+            if (speed < 0.1f) return;
+            float control = speed < StopSpeed ? StopSpeed : speed;
+            float newspeed = Mathf.Max(0f, speed - control * GroundFriction * dt);
+            vel *= newspeed / speed;
+        }
+
+        // is something other than the ramp we're on in the way of this velocity?
+        private static bool Blocked(Rigidbody rb, Vector3 centre, float r, Vector3 vel, Vector3 rampN)
+        {
+            float dist = vel.magnitude * Time.fixedDeltaTime * 2f + 0.1f;
+            if (vel.sqrMagnitude < 0.01f) return false;
+            foreach (var h in Physics.SphereCastAll(centre, r, vel.normalized, dist, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (h.collider == null || h.collider.attachedRigidbody == rb || h.collider.GetComponentInParent<EmbrPlayer>() != null) continue;
+                if (Vector3.Dot(h.normal, rampN) > 0.97f) continue;      // the ramp itself
+                return true;
+            }
+            return false;
+        }
+
+        private static bool JumpHeld(RigidbodyFirstPersonController rfpc)
+        {
+            try { if (rfpc.controller != null) return rfpc.controller.GetButton("Jump"); } catch { }
+            return Input.GetKey(KeyCode.Space);
         }
 
         private static Vector2 MoveInput(RigidbodyFirstPersonController rfpc)
@@ -144,13 +333,12 @@ namespace L2EmbrSurf
         private static void Release(EmbrPlayer p)
         {
             if (!Surfing) return;
-            Surfing = false;
+            Surfing = false; Airborne = false;
             var cap = p != null && p.movementController != null ? p.movementController.Capsule : null;
             PhysicMaterial m;
             if (cap != null && capsuleMat.TryGetValue(cap.GetInstanceID(), out m)) { cap.sharedMaterial = m; capsuleMat.Remove(cap.GetInstanceID()); }
             if (p != null && p.rigidbody != null) p.rigidbody.collisionDetectionMode = oldCcd;
         }
-        private static CollisionDetectionMode oldCcd = CollisionDetectionMode.Discrete;
 
         private static PhysicMaterial Slick()
         {
@@ -382,7 +570,7 @@ namespace L2EmbrSurf
             {
                 var v = p.rigidbody.velocity; v.y = 0;
                 float ms = v.magnitude;
-                m.HudText(new Rect(W / 2 - 150, H - 96, 300, 40), Mathf.RoundToInt(ms / 0.01905f) + " u/s", 30, Surfing ? new Color(0.45f, 0.9f, 1f) : Color.white);
+                m.HudText(new Rect(W / 2 - 150, H - 96, 300, 40), Mathf.RoundToInt(ms / Unit) + " u/s", 30, Surfing ? new Color(0.45f, 0.9f, 1f) : Color.white);
                 m.HudText(new Rect(W / 2 - 150, H - 64, 300, 22), ms.ToString("0.0") + " m/s", 14, new Color(0.8f, 0.85f, 0.95f));
             }
             if (Course == null) return;
